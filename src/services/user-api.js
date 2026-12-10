@@ -20,7 +20,7 @@ const PROVIDERS = {
   openrouter: {
     name: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
-    models: ['google/gemini-2.0-flash-exp:free', 'meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen-2.5-72b-instruct:free', 'mistralai/mistral-7b-instruct:free'],
+    models: ['google/gemini-flash-1.5', 'meta-llama/llama-3.3-70b-instruct', 'qwen/qwen-2.5-72b-instruct', 'deepseek/deepseek-chat'],
     headerKey: 'Authorization',
     headerPrefix: 'Bearer ',
     signup: 'https://openrouter.ai/keys',
@@ -115,7 +115,8 @@ export async function completeWithUserApi(chatId, prompt, opts = {}) {
   try {
     // ── Gemini has a different API format ──
     if (provider.isGemini) {
-      return await _geminiComplete(api, provider, prompt, opts);
+      const result = await _geminiComplete(api, provider, prompt, opts);
+      return result;
     }
 
     // ── OpenAI-compatible (OpenRouter, NVIDIA, OpenAI, Custom) ──
@@ -139,13 +140,21 @@ export async function completeWithUserApi(chatId, prompt, opts = {}) {
       messages,
       max_tokens: opts.maxTokens || 800,
       temperature: opts.temperature ?? 0.7,
-    }, { headers, timeout: 30_000 });
+    }, { headers, timeout: 30_000, validateStatus: () => true });
+
+    // Check for HTTP errors
+    if (res.status !== 200) {
+      const errMsg = res.data?.error?.message || res.data?.message || `HTTP ${res.status}`;
+      logger.warn({ provider: api.provider, status: res.status, errMsg, model }, 'user API returned error');
+      return null; // Return null so caller falls back to free providers
+    }
 
     const reply = res.data?.choices?.[0]?.message?.content?.trim();
     if (reply) {
       logger.info({ provider: api.provider, model, length: reply.length }, 'user API completion succeeded');
       return reply;
     }
+    logger.warn({ provider: api.provider, data: JSON.stringify(res.data).slice(0, 200) }, 'user API returned empty');
     return null;
   } catch (err) {
     logger.warn({ provider: api.provider, err: err.message?.slice(0, 80) }, 'user API completion failed');
@@ -179,16 +188,50 @@ async function _geminiComplete(api, provider, prompt, opts) {
 
 /**
  * Test a user's API key by sending a simple ping.
+ * Returns detailed error info on failure.
  */
 export async function testUserApi(chatId) {
   const api = getUserApi(chatId);
   if (!api.provider || !api.apiKey) {
     return { ok: false, error: 'No API configured. Use .api set <provider> <key>' };
   }
+
+  const provider = PROVIDERS[api.provider];
+  if (!provider) {
+    return { ok: false, error: `Unknown provider: ${api.provider}` };
+  }
+
   try {
-    const reply = await completeWithUserApi(chatId, 'Say "API working!" and nothing else.', { maxTokens: 20 });
+    if (provider.isGemini) {
+      const result = await _geminiComplete(api, provider, 'Say "API working!" and nothing else.', { maxTokens: 20 });
+      if (result) return { ok: true, reply: result };
+      return { ok: false, error: 'Gemini returned empty response. Check your key and model name.' };
+    }
+
+    const baseUrl = api.baseUrl || provider.baseUrl;
+    const model = api.model || provider.models[0];
+    const headers = { 'Content-Type': 'application/json' };
+    headers[provider.headerKey] = provider.headerPrefix + api.apiKey;
+    if (api.provider === 'openrouter') {
+      headers['HTTP-Referer'] = 'https://spyro.bot';
+      headers['X-Title'] = 'Spyro Bot';
+    }
+
+    const res = await axios.post(`${baseUrl}/chat/completions`, {
+      model,
+      messages: [{ role: 'user', content: 'Say "API working!" and nothing else.' }],
+      max_tokens: 20,
+    }, { headers, timeout: 30_000, validateStatus: () => true });
+
+    if (res.status !== 200) {
+      const errMsg = res.data?.error?.message || res.data?.message || `HTTP ${res.status}`;
+      return { ok: false, error: `${errMsg} (HTTP ${res.status}, model: ${model})` };
+    }
+
+    const reply = res.data?.choices?.[0]?.message?.content?.trim();
     if (reply) return { ok: true, reply };
-    return { ok: false, error: 'API returned empty response' };
+
+    return { ok: false, error: `Empty response from API. Model: ${model}. Response: ${JSON.stringify(res.data).slice(0, 200)}` };
   } catch (err) {
     return { ok: false, error: err.message };
   }
