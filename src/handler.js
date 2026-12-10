@@ -163,9 +163,61 @@ class CommandHandler {
     // ----- 3. Prefix match ------------------------------------------------
     const { hit, body: stripped } = this._matchPrefix(body);
     if (!hit) {
-      // Not a command — check if AI auto-reply is enabled for this chat
+      // ── Check AI Human Agent mode FIRST ──
+      const { isHumanMode, buildHumanPrompt, shouldSplitMessage, splitIntoMessages, getHumanDelay, recordConversation } = await import('./services/human-agent.js');
+      if (isHumanMode()) {
+        // Check if sender is excluded
+        const { isExcluded } = await import('./services/ai-autoreply.js');
+        if (isExcluded(sender)) return;
+
+        // Record conversation for context
+        const senderName = msg.pushName || sender.split('@')[0] || 'there';
+        recordConversation(chatId, sender, body, false);
+
+        try {
+          // Get the human prompt with conversation context
+          const systemPrompt = buildHumanPrompt(chatId, senderName);
+
+          // Check for user's custom API first
+          const { hasUserApi, completeWithUserApi } = await import('./services/user-api.js');
+          let reply;
+          if (hasUserApi(chatId)) {
+            reply = await completeWithUserApi(chatId, body, { system: systemPrompt, maxTokens: 150, temperature: 0.9 });
+          }
+          if (!reply) {
+            reply = await complete(body, { system: systemPrompt, maxTokens: 150, temperature: 0.9 });
+          }
+
+          if (reply) {
+            // Record bot's reply in conversation
+            recordConversation(chatId, 'bot', reply, true);
+
+            // Simulate human typing delay
+            const delay = getHumanDelay(body.length);
+            await new Promise(r => setTimeout(r, delay));
+
+            // Maybe split into multiple messages (like a human)
+            if (shouldSplitMessage(reply)) {
+              const messages = splitIntoMessages(reply);
+              for (let i = 0; i < messages.length; i++) {
+                if (i > 0) {
+                  // Small delay between messages (like a human typing)
+                  await new Promise(r => setTimeout(r, 800 + Math.random() * 1500));
+                }
+                await this._sock.sendMessage(chatId, { text: messages[i] });
+              }
+            } else {
+              await this._sock.sendMessage(chatId, { text: reply });
+            }
+          }
+        } catch (err) {
+          logger.warn({ err: err.message }, 'human agent reply failed');
+        }
+        return;
+      }
+
+      // ── Normal AI auto-reply (if human mode is off) ──
       if (isAiAutoReplyOn(chatId)) {
-        // Check if sender is excluded from AI replies
         const { isExcluded } = await import('./services/ai-autoreply.js');
         if (!isExcluded(sender)) {
           try {
