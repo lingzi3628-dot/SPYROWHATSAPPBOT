@@ -60,27 +60,30 @@ const PROVIDERS = {
   },
 };
 
-// ── Storage (bot_state per chat) ────────────────────────────────
-function _key(chatId, suffix) { return `userapi_${chatId}_${suffix}`; }
+// ── Storage (GLOBAL — not per-chat, so it works for ALL chats) ──
+// Uses fixed keys without chat-specific suffix.
+function _key(suffix) { return `userapi_global_${suffix}`; }
 
 export function getUserApi(chatId) {
-  const provider = stmts.getState.get(_key(chatId, 'provider'))?.value || '';
-  const apiKey = stmts.getState.get(_key(chatId, 'key'))?.value || '';
-  const model = stmts.getState.get(_key(chatId, 'model'))?.value || '';
-  const baseUrl = stmts.getState.get(_key(chatId, 'baseurl'))?.value || '';
+  // Ignore chatId — API key is global
+  const provider = stmts.getState.get(_key('provider'))?.value || '';
+  const apiKey = stmts.getState.get(_key('key'))?.value || '';
+  const model = stmts.getState.get(_key('model'))?.value || '';
+  const baseUrl = stmts.getState.get(_key('baseurl'))?.value || '';
   return { provider, apiKey, model, baseUrl };
 }
 
 export function setUserApi(chatId, { provider, apiKey, model, baseUrl }) {
-  if (provider) stmts.setState.run(_key(chatId, 'provider'), provider, provider);
-  if (apiKey) stmts.setState.run(_key(chatId, 'key'), apiKey, apiKey);
-  if (model) stmts.setState.run(_key(chatId, 'model'), model, model);
-  if (baseUrl) stmts.setState.run(_key(chatId, 'baseurl'), baseUrl, baseUrl);
+  // chatId is ignored — API key is global
+  if (provider) stmts.setState.run(_key('provider'), provider, provider);
+  if (apiKey) stmts.setState.run(_key('key'), apiKey, apiKey);
+  if (model) stmts.setState.run(_key('model'), model, model);
+  if (baseUrl) stmts.setState.run(_key('baseurl'), baseUrl, baseUrl);
 }
 
 export function clearUserApi(chatId) {
   for (const s of ['provider', 'key', 'model', 'baseurl']) {
-    stmts.setState.run(_key(chatId, s), '', '');
+    stmts.setState.run(_key(s), '', '');
   }
 }
 

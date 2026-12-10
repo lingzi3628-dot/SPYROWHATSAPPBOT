@@ -252,11 +252,26 @@ async function _createSocket(userId, authDir, sessionInfo) {
                 if (isExcluded(senderJid)) {
                   continue; // Skip — this number is excluded
                 }
-                const { checkAndMessage, recordAiUsage } = await import('./ai-limiter.js');
-                const check = checkAndMessage(userId);
-                if (!check.allowed) {
-                  await sock.sendMessage(m.key.remoteJid, { text: check.message });
-                } else {
+                
+                // ── Check if user has their own API key (unlimited, no limit) ──
+                const { hasUserApi } = await import('./user-api.js');
+                const hasCustomApi = hasUserApi(m.key.remoteJid);
+                
+                // ── Skip daily limit check if user has custom API ──
+                if (!hasCustomApi) {
+                  const { checkAndMessage, recordAiUsage } = await import('./ai-limiter.js');
+                  const check = checkAndMessage(userId);
+                  if (!check.allowed) {
+                    await sock.sendMessage(m.key.remoteJid, { text: check.message });
+                    continue; // Skip — limit reached, don't generate reply
+                  }
+                }
+                {
+                  // ── Record usage only if using free providers ──
+                  if (!hasCustomApi) {
+                    const { recordAiUsage } = await import('./ai-limiter.js');
+                    // Will be recorded after successful reply below
+                  }
                   const { shouldApplyUnfiltered, getSystemPrompt, canUseUnfiltered, recordUsage: recordUnfilterUsage } = await import('./unfilter-mode.js');
                   // Unfiltered mode is private-chat only — pass isGroup
                   const unfilter = shouldApplyUnfiltered(userId, isGroupMsg);
@@ -290,7 +305,11 @@ async function _createSocket(userId, authDir, sessionInfo) {
                     } else {
                       await sock.sendMessage(m.key.remoteJid, { text: reply });
                     }
-                    recordAiUsage(userId);
+                    // Only record usage if using free providers (not custom API)
+                    if (!hasCustomApi) {
+                      const { recordAiUsage } = await import('./ai-limiter.js');
+                      recordAiUsage(userId);
+                    }
                   }
                 }
               } else if (shouldSendAwayMessage(userId, senderJid)) {
