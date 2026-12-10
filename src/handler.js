@@ -165,10 +165,14 @@ class CommandHandler {
     if (!hit) {
       // Not a command — check if AI auto-reply is enabled for this chat
       if (isAiAutoReplyOn(chatId)) {
-        try {
-          await this._handleAiAutoReply({ msg, chatId, sender, text: body });
-        } catch (err) {
-          logger.warn({ err: err.message }, 'AI auto-reply failed');
+        // Check if sender is excluded from AI replies
+        const { isExcluded } = await import('./services/ai-autoreply.js');
+        if (!isExcluded(sender)) {
+          try {
+            await this._handleAiAutoReply({ msg, chatId, sender, text: body });
+          } catch (err) {
+            logger.warn({ err: err.message }, 'AI auto-reply failed');
+          }
         }
       }
       return;

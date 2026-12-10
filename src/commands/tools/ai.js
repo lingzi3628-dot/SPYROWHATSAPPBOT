@@ -5,6 +5,11 @@ import {
   setAiMode,
   getAiSettings,
   AI_MODES,
+  getExcludedNumbers,
+  setExcludedNumbers,
+  addExcludedNumber,
+  removeExcludedNumber,
+  isExcluded,
 } from '../../services/ai-autoreply.js';
 import { completeWithLimit } from '../../services/ai.js';
 import { bold, mono, italic } from '../../utils/text.js';
@@ -32,6 +37,60 @@ export default {
           ? `Every non-command message in any chat will get an AI reply.\nMode: ${mono(settings.mode || 'assistant')}\n\nType \`.ai modes\` to see personalities.\nFor groups: use .aigroup on + mention the bot to trigger AI.`
           : 'Bot will only respond to commands now.')
       );
+    }
+
+    // ── .ai exclude <numbers> ──────────────────────────────────
+    if (sub === 'exclude' || sub === 'blocklist') {
+      const input = sanitize(ctx.body?.split(' ').slice(1).join(' ') || '');
+      if (!input) {
+        const list = getExcludedNumbers();
+        return ctx.reply(
+          `${bold('🚫 AI Exclude List')}\n${'━'.repeat(30)}\n\n` +
+          (list.length ? list.map(n => `• +${n}`).join('\n') : '(empty — no exclusions)') +
+          `\n\nUsage:\n  ${mono('.ai exclude 254700000000,254711111111')}\n  ${mono('.ai exclude @user')} (mention)\n  ${mono('.ai unexclude 254700000000')}\n  ${mono('.ai exclude clear')}`
+        );
+      }
+      if (input.toLowerCase() === 'clear') {
+        setExcludedNumbers('');
+        return ctx.replyOk('AI exclude list cleared.');
+      }
+      // Parse numbers (from text or mentions)
+      const numbers = [];
+      // From mentions
+      const mentions = ctx.msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
+      for (const jid of mentions) {
+        const num = jid.split('@')[0]?.replace(/[^\d]/g, '');
+        if (num) numbers.push(num);
+      }
+      // From text (comma-separated)
+      for (const part of input.split(',')) {
+        const num = part.trim().replace(/[^\d]/g, '');
+        if (num && num.length > 5) numbers.push(num);
+      }
+      if (!numbers.length) {
+        return ctx.replyError('No valid numbers. Usage: .ai exclude 254700000000,254711111111');
+      }
+      for (const num of [...new Set(numbers)]) {
+        addExcludedNumber(num);
+      }
+      return ctx.replyOk(
+        `${bold('🚫 AI Excluded numbers added')}\n\n` +
+        [...new Set(numbers)].map(n => `• +${n}`).join('\n') +
+        `\n\n_AI will NOT reply to these numbers._`
+      );
+    }
+
+    // ── .ai unexclude <numbers> ────────────────────────────────
+    if (sub === 'unexclude' || sub === 'allow') {
+      const input = sanitize(ctx.body?.split(' ').slice(1).join(' ') || '');
+      if (!input) {
+        return ctx.reply(`Usage: ${mono('.ai unexclude 254700000000')}`);
+      }
+      const numbers = input.split(',').map(n => n.trim().replace(/[^\d]/g, '')).filter(n => n.length > 5);
+      for (const num of numbers) {
+        removeExcludedNumber(num);
+      }
+      return ctx.replyOk(`Removed from AI exclude list: ${numbers.map(n => '+' + n).join(', ')}`);
     }
 
     // ── .ai set <personality> ──────────────────────────────────
@@ -89,11 +148,13 @@ export default {
       // Get usage stats
       const { getUsageStats } = await import('../../services/ai-limiter.js');
       const usage = getUsageStats(ctx.chatId);
+      const excluded = getExcludedNumbers();
       return ctx.reply(
         `${bold('🤖 AI Auto-Reply Status')}\n${'━'.repeat(30)}\n\n` +
         `${bold('Auto-reply:')} ${mono(on ? 'ON' : 'OFF')}\n` +
         `${bold('Mode:')} ${mono(mode)}${personality}\n` +
-        `${bold('Personality:')} ${settings.personality ? italic(settings.personality.slice(0, 80) + '...') : italic('(using mode default)')}\n\n` +
+        `${bold('Personality:')} ${settings.personality ? italic(settings.personality.slice(0, 80) + '...') : italic('(using mode default)')}\n` +
+        `${bold('Excluded:')} ${excluded.length ? mono(excluded.map(n => '+' + n).join(', ')) : mono('(none)')}\n\n` +
         `${bold('📊 Daily Usage:')}\n` +
         `  Used: ${mono(String(usage.used) + '/' + usage.limit)}\n` +
         `  Remaining: ${mono(String(usage.remaining))}\n` +
@@ -101,6 +162,8 @@ export default {
         `${bold('Commands:')}\n` +
         `  ${mono('.ai <question>')} — ask AI something\n` +
         `  ${mono('.ai on/off')} — toggle auto-reply\n` +
+        `  ${mono('.ai exclude <numbers>')} — exclude from AI\n` +
+        `  ${mono('.ai unexclude <numbers>')} — remove exclusion\n` +
         `  ${mono('.ai set <text>')} — custom personality\n` +
         `  ${mono('.ai mode <name>')} — pick preset mode\n` +
         `  ${mono('.ai modes')} — list all modes`

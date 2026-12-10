@@ -86,6 +86,43 @@ export function isAiAutoReplyOn(jid) {
   return getAiSettings(jid).auto_reply === 1;
 }
 
+// ── AI exclude list (numbers that should NOT get AI replies) ────
+export function getExcludedNumbers() {
+  const row = stmts.getState.get('ai_exclude_numbers');
+  if (!row?.value) return [];
+  return row.value.split(',').map(n => n.trim().replace(/[^\d]/g, '')).filter(Boolean);
+}
+
+export function setExcludedNumbers(numbers) {
+  const clean = numbers.split(',').map(n => n.trim().replace(/[^\d]/g, '')).filter(Boolean).join(',');
+  stmts.setState.run('ai_exclude_numbers', clean, clean);
+  return clean.split(',');
+}
+
+export function isExcluded(senderJid) {
+  const senderNum = senderJid?.split('@')[0]?.replace(/[^\d]/g, '') || '';
+  if (!senderNum) return false;
+  return getExcludedNumbers().includes(senderNum);
+}
+
+export function addExcludedNumber(phone) {
+  const clean = phone.replace(/[^\d]/g, '');
+  if (!clean) return;
+  const list = getExcludedNumbers();
+  if (!list.includes(clean)) {
+    list.push(clean);
+    stmts.setState.run('ai_exclude_numbers', list.join(','), list.join(','));
+  }
+  return list;
+}
+
+export function removeExcludedNumber(phone) {
+  const clean = phone.replace(/[^\d]/g, '');
+  const list = getExcludedNumbers().filter(n => n !== clean);
+  stmts.setState.run('ai_exclude_numbers', list.join(','), list.join(','));
+  return list;
+}
+
 /**
  * Generate an AI reply for a message.
  * Uses OpenAI if configured, otherwise falls back to free keyless providers

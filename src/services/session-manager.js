@@ -247,6 +247,11 @@ async function _createSocket(userId, authDir, sessionInfo) {
               }
 
               if (awayMode === 'ai' && isAutoReplyOffline(userId)) {
+                // Check if sender is excluded from AI replies
+                const { isExcluded } = await import('./ai-autoreply.js');
+                if (isExcluded(senderJid)) {
+                  continue; // Skip — this number is excluded
+                }
                 const { checkAndMessage, recordAiUsage } = await import('./ai-limiter.js');
                 const check = checkAndMessage(userId);
                 if (!check.allowed) {
