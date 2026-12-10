@@ -71,14 +71,26 @@ export async function complete(prompt, opts = {}) {
 
 /**
  * Generate a completion WITH daily limit checking.
- * Use this for user-facing AI commands (.ai, .ask, .explain, etc.)
+ * If the user has their own API key (.api set), use that instead —
+ * no daily limit, unlimited AI.
  *
- * @param {string} userId  - user ID for limit tracking
+ * @param {string} userId  - chat JID for limit tracking
  * @param {string} prompt
  * @param {object} [opts]
  * @returns {Promise<{ok: boolean, reply?: string, error?: string, remaining?: number}>}
  */
 export async function completeWithLimit(userId, prompt, opts = {}) {
+  // ── Check if user has their own API key ──
+  const { hasUserApi, completeWithUserApi } = await import('./user-api.js');
+  if (hasUserApi(userId)) {
+    const reply = await completeWithUserApi(userId, prompt, opts);
+    if (reply) {
+      return { ok: true, reply, remaining: Infinity, unlimited: true };
+    }
+    // User API failed — fall through to free providers
+  }
+
+  // ── Free providers with daily limit ──
   const check = checkAndMessage(userId);
   if (!check.allowed) {
     return { ok: false, error: check.message };

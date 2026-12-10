@@ -1,0 +1,192 @@
+/**
+ * services/user-api.js
+ * Per-user custom AI API keys.
+ *
+ * Users can set their own API provider (OpenRouter, Gemini, NVIDIA, OpenAI, etc.)
+ * to get unlimited AI — no daily limit, their own key, their own provider.
+ *
+ * Supported providers:
+ *   openrouter — https://openrouter.ai/api/v1/chat/completions
+ *   gemini     — https://generativelanguage.googleapis.com/v1beta/models
+ *   nvidia     — https://integrate.api.nvidia.com/v1/chat/completions
+ *   openai     — https://api.openai.com/v1/chat/completions (or custom base)
+ *   custom     — any OpenAI-compatible endpoint
+ */
+import { stmts } from '../database.js';
+import axios from 'axios';
+import logger from '../logger.js';
+
+const PROVIDERS = {
+  openrouter: {
+    name: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    models: ['google/gemini-2.0-flash-exp:free', 'meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen-2.5-72b-instruct:free', 'mistralai/mistral-7b-instruct:free'],
+    headerKey: 'Authorization',
+    headerPrefix: 'Bearer ',
+    signup: 'https://openrouter.ai/keys',
+  },
+  gemini: {
+    name: 'Google Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    models: ['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-2.0-flash'],
+    headerKey: 'x-goog-api-key',
+    headerPrefix: '',
+    signup: 'https://aistudio.google.com/apikey',
+    isGemini: true,
+  },
+  nvidia: {
+    name: 'NVIDIA NIM',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    models: ['meta/llama-3.1-70b-instruct', 'meta/llama-3.3-70b-instruct', 'nvidia/llama-3.1-nemotron-70b-instruct'],
+    headerKey: 'Authorization',
+    headerPrefix: 'Bearer ',
+    signup: 'https://build.nvidia.com/',
+  },
+  openai: {
+    name: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    models: ['gpt-4o-mini', 'gpt-4o', 'gpt-3.5-turbo'],
+    headerKey: 'Authorization',
+    headerPrefix: 'Bearer ',
+    signup: 'https://platform.openai.com/api-keys',
+  },
+  custom: {
+    name: 'Custom (OpenAI-compatible)',
+    baseUrl: '', // user provides
+    models: [],
+    headerKey: 'Authorization',
+    headerPrefix: 'Bearer ',
+    signup: '',
+  },
+};
+
+// ── Storage (bot_state per chat) ────────────────────────────────
+function _key(chatId, suffix) { return `userapi_${chatId}_${suffix}`; }
+
+export function getUserApi(chatId) {
+  const provider = stmts.getState.get(_key(chatId, 'provider'))?.value || '';
+  const apiKey = stmts.getState.get(_key(chatId, 'key'))?.value || '';
+  const model = stmts.getState.get(_key(chatId, 'model'))?.value || '';
+  const baseUrl = stmts.getState.get(_key(chatId, 'baseurl'))?.value || '';
+  return { provider, apiKey, model, baseUrl };
+}
+
+export function setUserApi(chatId, { provider, apiKey, model, baseUrl }) {
+  if (provider) stmts.setState.run(_key(chatId, 'provider'), provider, provider);
+  if (apiKey) stmts.setState.run(_key(chatId, 'key'), apiKey, apiKey);
+  if (model) stmts.setState.run(_key(chatId, 'model'), model, model);
+  if (baseUrl) stmts.setState.run(_key(chatId, 'baseurl'), baseUrl, baseUrl);
+}
+
+export function clearUserApi(chatId) {
+  for (const s of ['provider', 'key', 'model', 'baseurl']) {
+    stmts.setState.run(_key(chatId, s), '', '');
+  }
+}
+
+export function hasUserApi(chatId) {
+  const api = getUserApi(chatId);
+  return !!(api.provider && api.apiKey);
+}
+
+export function getProviders() {
+  return Object.entries(PROVIDERS).map(([key, p]) => ({
+    key,
+    name: p.name,
+    models: p.models,
+    signup: p.signup,
+  }));
+}
+
+/**
+ * Generate a completion using the user's custom API.
+ * Returns null if no custom API is set.
+ */
+export async function completeWithUserApi(chatId, prompt, opts = {}) {
+  const api = getUserApi(chatId);
+  if (!api.provider || !api.apiKey) return null;
+
+  const provider = PROVIDERS[api.provider];
+  if (!provider) return null;
+
+  try {
+    // ── Gemini has a different API format ──
+    if (provider.isGemini) {
+      return await _geminiComplete(api, provider, prompt, opts);
+    }
+
+    // ── OpenAI-compatible (OpenRouter, NVIDIA, OpenAI, Custom) ──
+    const baseUrl = api.baseUrl || provider.baseUrl;
+    const model = api.model || provider.models[0];
+    const messages = [];
+    if (opts.system) messages.push({ role: 'system', content: opts.system });
+    messages.push({ role: 'user', content: prompt });
+
+    const headers = { 'Content-Type': 'application/json' };
+    headers[provider.headerKey] = provider.headerPrefix + api.apiKey;
+
+    // OpenRouter-specific headers
+    if (api.provider === 'openrouter') {
+      headers['HTTP-Referer'] = 'https://spyro.bot';
+      headers['X-Title'] = 'Spyro Bot';
+    }
+
+    const res = await axios.post(`${baseUrl}/chat/completions`, {
+      model,
+      messages,
+      max_tokens: opts.maxTokens || 800,
+      temperature: opts.temperature ?? 0.7,
+    }, { headers, timeout: 30_000 });
+
+    const reply = res.data?.choices?.[0]?.message?.content?.trim();
+    if (reply) {
+      logger.info({ provider: api.provider, model, length: reply.length }, 'user API completion succeeded');
+      return reply;
+    }
+    return null;
+  } catch (err) {
+    logger.warn({ provider: api.provider, err: err.message?.slice(0, 80) }, 'user API completion failed');
+    return null;
+  }
+}
+
+// ── Gemini-specific completion ──────────────────────────────────
+async function _geminiComplete(api, provider, prompt, opts) {
+  const model = api.model || provider.models[0];
+  const url = `${provider.baseUrl}/models/${model}:generateContent?key=${api.apiKey}`;
+
+  const contents = [];
+  if (opts.system) {
+    contents.push({ role: 'user', parts: [{ text: opts.system }] });
+    contents.push({ role: 'model', parts: [{ text: 'Understood.' }] });
+  }
+  contents.push({ role: 'user', parts: [{ text: prompt }] });
+
+  const res = await axios.post(url, {
+    contents,
+    generationConfig: {
+      maxOutputTokens: opts.maxTokens || 800,
+      temperature: opts.temperature ?? 0.7,
+    },
+  }, { timeout: 30_000 });
+
+  const reply = res.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  return reply || null;
+}
+
+/**
+ * Test a user's API key by sending a simple ping.
+ */
+export async function testUserApi(chatId) {
+  const api = getUserApi(chatId);
+  if (!api.provider || !api.apiKey) {
+    return { ok: false, error: 'No API configured. Use .api set <provider> <key>' };
+  }
+  try {
+    const reply = await completeWithUserApi(chatId, 'Say "API working!" and nothing else.', { maxTokens: 20 });
+    if (reply) return { ok: true, reply };
+    return { ok: false, error: 'API returned empty response' };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}

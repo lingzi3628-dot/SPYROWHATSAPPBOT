@@ -122,6 +122,16 @@ export async function generateTrainedReply(userId, userText, senderName, overrid
 
   if (!systemPrompt) {
     // No training and no override — use default AI
+    // Check user's custom API first
+    const { hasUserApi, completeWithUserApi } = await import('./user-api.js');
+    if (hasUserApi(userId)) {
+      const reply = await completeWithUserApi(userId, userText, {
+        system: 'You are a friendly WhatsApp bot. Reply concisely and naturally.',
+        maxTokens: 200,
+        temperature: 0.8,
+      });
+      if (reply) return reply;
+    }
     return complete(userText, {
       system: 'You are a friendly WhatsApp bot. Reply concisely and naturally.',
       maxTokens: 200,
@@ -131,6 +141,17 @@ export async function generateTrainedReply(userId, userText, senderName, overrid
 
   try {
     const prompt = `${senderName || 'Someone'}: ${userText}`;
+    // Check user's custom API first (unlimited, no daily limit)
+    const { hasUserApi, completeWithUserApi } = await import('./user-api.js');
+    if (hasUserApi(userId)) {
+      const reply = await completeWithUserApi(userId, prompt, {
+        system: systemPrompt,
+        maxTokens: 250,
+        temperature: 0.85,
+      });
+      if (reply) return reply;
+    }
+    // Fall back to free providers
     const reply = await complete(prompt, {
       system: systemPrompt,
       maxTokens: 250,
