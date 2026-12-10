@@ -28,7 +28,7 @@ const PROVIDERS = {
   gemini: {
     name: 'Google Gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    models: ['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-2.0-flash'],
+    models: ['gemini-1.5-flash-latest', 'gemini-1.5-pro-latest', 'gemini-2.0-flash-exp'],
     headerKey: 'x-goog-api-key',
     headerPrefix: '',
     signup: 'https://aistudio.google.com/apikey',
@@ -99,6 +99,59 @@ export function getProviders() {
     models: p.models,
     signup: p.signup,
   }));
+}
+
+/**
+ * Fetch available models from OpenRouter (live).
+ * Returns: [{ id, name, free, pricing }]
+ */
+export async function fetchOpenRouterModels() {
+  try {
+    const res = await axios.get('https://openrouter.ai/api/v1/models', {
+      timeout: 15_000,
+      headers: { 'User-Agent': 'SpyroBot/1.0' },
+    });
+    const models = res.data?.data || [];
+    // Sort: free models first, then by name
+    return models
+      .map(m => ({
+        id: m.id,
+        name: m.name || m.id,
+        free: m.pricing?.prompt === '0' && m.pricing?.completion === '0',
+        context: m.context_length || 0,
+      }))
+      .sort((a, b) => {
+        if (a.free !== b.free) return a.free ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+  } catch (err) {
+    logger.warn({ err: err.message }, 'failed to fetch OpenRouter models');
+    return [];
+  }
+}
+
+/**
+ * Fetch available Gemini models (live).
+ */
+export async function fetchGeminiModels(apiKey) {
+  if (!apiKey) return PROVIDERS.gemini.models.map(id => ({ id, name: id, free: true }));
+  try {
+    const res = await axios.get(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
+      { timeout: 15_000 }
+    );
+    const models = res.data?.models || [];
+    return models
+      .filter(m => m.supportedGenerationMethods?.includes('generateContent'))
+      .map(m => ({
+        id: m.name?.replace('models/', '') || m.name,
+        name: m.displayName || m.name,
+        free: true,
+      }));
+  } catch (err) {
+    logger.warn({ err: err.message }, 'failed to fetch Gemini models');
+    return PROVIDERS.gemini.models.map(id => ({ id, name: id, free: true }));
+  }
 }
 
 /**
